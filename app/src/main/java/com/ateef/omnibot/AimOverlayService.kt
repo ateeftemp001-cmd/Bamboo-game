@@ -60,14 +60,14 @@ class AimOverlayService : Service() {
         "Cyan", "Lime", "Yellow", "Orange", "Pink", "Lavender", "Mint", "Blue"
     )
     private val palette = arrayOf(
-        intArrayOf(0, 229, 255),    // 0: Cyan
-        intArrayOf(118, 255, 3),    // 1: Lime Green
-        intArrayOf(255, 214, 0),    // 2: Yellow
-        intArrayOf(255, 110, 64),   // 3: Orange
-        intArrayOf(255, 64, 129),   // 4: Pink
-        intArrayOf(179, 136, 255),  // 5: Lavender
-        intArrayOf(29, 233, 182),   // 6: Mint
-        intArrayOf(64, 196, 255)    // 7: Sky Blue
+        intArrayOf(0, 229, 255),    // 0: Cyan (Ring #1)
+        intArrayOf(118, 255, 3),    // 1: Lime Green (Ring #2)
+        intArrayOf(255, 214, 0),    // 2: Yellow (Ring #3)
+        intArrayOf(255, 110, 64),   // 3: Orange (Ring #4)
+        intArrayOf(255, 64, 129),   // 4: Pink (Ring #5)
+        intArrayOf(179, 136, 255),  // 5: Lavender (Ring #6)
+        intArrayOf(29, 233, 182),   // 6: Mint (Ring #7)
+        intArrayOf(64, 196, 255)    // 7: Sky Blue (Ring #8)
     )
     private val defaultHoldMs = longArrayOf(160L, 280L, 400L, 520L, 640L, 760L, 880L, 1000L)
     private val holdTimes = LongArray(8)
@@ -97,6 +97,7 @@ class AimOverlayService : Service() {
             WindowManager.LayoutParams.TYPE_PHONE
         }
 
+        // 1. Same exact size 1/4-circle rainbow bands
         laserView = QuarterCircleCanvasView(this)
         val laserParams = WindowManager.LayoutParams(
             WindowManager.LayoutParams.MATCH_PARENT,
@@ -110,6 +111,7 @@ class AimOverlayService : Service() {
         ).apply { gravity = Gravity.TOP or Gravity.START }
         wm.addView(laserView, laserParams)
 
+        // 2. Draggable anchor grip for ⊕ crosshair
         gripView = GripHandleView(this)
         gripParams = WindowManager.LayoutParams(
             gripSize,
@@ -127,6 +129,7 @@ class AimOverlayService : Service() {
         setupGripDrag()
         wm.addView(gripView, gripParams)
 
+        // 3. Top control bar with 📍 X, Y button
         barView = buildControlBar()
         val barParams = WindowManager.LayoutParams(
             WindowManager.LayoutParams.WRAP_CONTENT,
@@ -141,7 +144,9 @@ class AimOverlayService : Service() {
         }
         wm.addView(barView, barParams)
 
+        // 4. Bottom-side vertical 8-color button dock (fixed to each ring's exact color)
         dockView = buildColorDock()
+        val defaultBottomY = (dm.heightPixels - 600).coerceAtLeast(140)
         dockParams = WindowManager.LayoutParams(
             WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.WRAP_CONTENT,
@@ -151,8 +156,8 @@ class AimOverlayService : Service() {
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.START
-            x = prefs.getInt("dock_x", (dm.widthPixels - 135).coerceAtLeast(20))
-            y = prefs.getInt("dock_y", (dm.heightPixels * 0.20f).toInt())
+            x = prefs.getInt("dock_x_bottom", 22)
+            y = prefs.getInt("dock_y_bottom", defaultBottomY)
         }
         wm.addView(dockView, dockParams)
     }
@@ -191,7 +196,7 @@ class AimOverlayService : Service() {
         try { wm.updateViewLayout(gripView, gripParams) } catch (_: Exception) {}
         laserView.invalidate()
         if (::xyBtn.isInitialized) {
-            xyBtn.text = "📍 \${anchorX.toInt()},\${anchorY.toInt()}"
+            xyBtn.text = "📍 ${anchorX.toInt()},${anchorY.toInt()}"
         }
         getSharedPreferences("bamboo_laser_prefs", Context.MODE_PRIVATE)
             .edit().putFloat("ax", anchorX).putFloat("ay", anchorY).apply()
@@ -227,19 +232,19 @@ class AimOverlayService : Service() {
             gravity = Gravity.CENTER_HORIZONTAL
             background = GradientDrawable().apply {
                 setColor(Color.argb(205, 13, 17, 23))
-                cornerRadius = 48f
+                cornerRadius = 40f
                 setStroke(2, Color.argb(120, 255, 255, 255))
             }
-            setPadding(10, 10, 10, 12)
+            setPadding(8, 6, 8, 8)
         }
 
         val dragTab = TextView(this).apply {
             text = "⋮⋮"
-            textSize = 14f
+            textSize = 13f
             setTypeface(null, Typeface.BOLD)
             setTextColor(Color.LTGRAY)
             gravity = Gravity.CENTER
-            setPadding(16, 2, 16, 6)
+            setPadding(14, 0, 14, 4)
         }
         var dStartRawX = 0f; var dStartRawY = 0f
         var dOrigX = 0; var dOrigY = 0
@@ -258,7 +263,7 @@ class AimOverlayService : Service() {
                 }
                 MotionEvent.ACTION_UP -> {
                     getSharedPreferences("bamboo_laser_prefs", Context.MODE_PRIVATE)
-                        .edit().putInt("dock_x", dockParams.x).putInt("dock_y", dockParams.y).apply()
+                        .edit().putInt("dock_x_bottom", dockParams.x).putInt("dock_y_bottom", dockParams.y).apply()
                     true
                 }
                 else -> true
@@ -266,25 +271,25 @@ class AimOverlayService : Service() {
         }
         dock.addView(dragTab)
 
-        // Built top-to-bottom order to exactly match the target height
-        for (i in 7 downTo 0) {
+        // Fixed to each ring's exact color (Ring #1 Cyan -> Ring #8 Sky Blue)
+        for (i in 0 until 8) {
             val rgb = palette[i]
             val fillCol = Color.rgb(rgb[0], rgb[1], rgb[2])
             val btn = Button(this).apply {
                 text = formatShortMs(holdTimes[i])
-                textSize = 10.5f
+                textSize = 9.5f
                 setTypeface(null, Typeface.BOLD)
                 setTextColor(Color.BLACK)
                 background = GradientDrawable().apply {
                     shape = GradientDrawable.OVAL
                     setColor(fillCol)
-                    setStroke(3, Color.WHITE)
+                    setStroke(2, Color.WHITE)
                 }
                 minWidth = 0; minimumWidth = 0
                 minHeight = 0; minimumHeight = 0
                 setPadding(0, 0, 0, 0)
-                layoutParams = LinearLayout.LayoutParams(78, 78).apply {
-                    setMargins(2, 5, 2, 5)
+                layoutParams = LinearLayout.LayoutParams(62, 62).apply {
+                    setMargins(2, 3, 2, 3)
                 }
                 setOnClickListener {
                     if (isEditMode) {
@@ -308,7 +313,7 @@ class AimOverlayService : Service() {
     private fun triggerColorHold(idx: Int) {
         val acc = HoldAccessibilityService.instance
         if (acc == null) {
-            Toast.makeText(this, "Accessibility ON karo", Toast.LENGTH_LONG).show()
+            Toast.makeText(this, "Pehle Settings > Accessibility > OmniBot ON karo", Toast.LENGTH_LONG).show()
             try {
                 startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).apply {
                     addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -485,7 +490,7 @@ class AimOverlayService : Service() {
         }
 
         val header = TextView(this).apply {
-            text = "Edit 📍 X, Y Anchor Coords"
+            text = "Set Anchor X, Y Coordinates"
             textSize = 15f
             setTypeface(null, Typeface.BOLD)
             setTextColor(Color.parseColor("#38BDF8"))
@@ -506,7 +511,7 @@ class AimOverlayService : Service() {
             setBackgroundColor(Color.parseColor("#1E293B"))
             gravity = Gravity.CENTER
             setPadding(14, 10, 14, 10)
-            layoutParams = LinearLayout.LayoutParams(160, LinearLayout.LayoutParams.WRAP_CONTENT).apply { setMargins(0, 0, 16, 0) }
+            layoutParams = LinearLayout.LayoutParams(150, LinearLayout.LayoutParams.WRAP_CONTENT).apply { setMargins(0, 0, 16, 0) }
         }
 
         val yInput = EditText(this).apply {
@@ -517,12 +522,12 @@ class AimOverlayService : Service() {
             setBackgroundColor(Color.parseColor("#1E293B"))
             gravity = Gravity.CENTER
             setPadding(14, 10, 14, 10)
-            layoutParams = LinearLayout.LayoutParams(160, LinearLayout.LayoutParams.WRAP_CONTENT)
+            layoutParams = LinearLayout.LayoutParams(150, LinearLayout.LayoutParams.WRAP_CONTENT)
         }
 
-        editRow.addView(TextView(this).apply { text = "X: "; setTextColor(Color.GRAY); textSize = 15f })
+        editRow.addView(TextView(this).apply { text = "X: "; setTextColor(Color.LTGRAY); textSize = 15f })
         editRow.addView(xInput)
-        editRow.addView(TextView(this).apply { text = "Y: "; setTextColor(Color.GRAY); textSize = 15f })
+        editRow.addView(TextView(this).apply { text = "Y: "; setTextColor(Color.LTGRAY); textSize = 15f })
         editRow.addView(yInput)
 
         val btnRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER }
@@ -541,7 +546,7 @@ class AimOverlayService : Service() {
             }
         }
         val cancelBtn = Button(this).apply {
-            text = "✕"
+            text = "CANCEL"
             textSize = 12.5f
             setBackgroundColor(Color.DKGRAY)
             setTextColor(Color.WHITE)
@@ -593,7 +598,7 @@ class AimOverlayService : Service() {
                 setTextColor(fg)
                 minWidth = 0; minimumWidth = 0
                 minHeight = 0; minimumHeight = 0
-                setPadding(14, 10, 14, 10)
+                setPadding(13, 10, 13, 10)
                 layoutParams = LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.WRAP_CONTENT,
                     LinearLayout.LayoutParams.WRAP_CONTENT
@@ -601,7 +606,7 @@ class AimOverlayService : Service() {
             }
         }
 
-        xyBtn = makeBtn("📍 \${anchorX.toInt()},\${anchorY.toInt()}", Color.parseColor("#1E293B"), Color.parseColor("#38BDF8"))
+        xyBtn = makeBtn("📍 ${anchorX.toInt()},${anchorY.toInt()}", Color.parseColor("#1E293B"), Color.parseColor("#38BDF8"))
         xyBtn.setOnClickListener { openXYCoordinatesEditor() }
 
         val lockBtn = makeBtn("🔓 LOCK", Color.parseColor("#00C853"), Color.BLACK)
@@ -618,14 +623,14 @@ class AimOverlayService : Service() {
             }
         }
 
-        val ringBtn = makeBtn("RING \${bandStep.toInt()}", Color.parseColor("#0284C7"))
+        val ringBtn = makeBtn("RING ${bandStep.toInt()}", Color.parseColor("#0284C7"))
         ringBtn.setOnClickListener {
             bandStep = when (bandStep.toInt()) {
                 38 -> 50f
                 50 -> 65f
                 else -> 38f
             }
-            ringBtn.text = "RING \${bandStep.toInt()}"
+            ringBtn.text = "RING ${bandStep.toInt()}"
             getSharedPreferences("bamboo_laser_prefs", Context.MODE_PRIVATE)
                 .edit().putFloat("step", bandStep).apply()
             laserView.invalidate()
