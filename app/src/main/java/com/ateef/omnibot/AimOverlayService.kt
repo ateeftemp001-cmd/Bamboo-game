@@ -41,6 +41,7 @@ class AimOverlayService : Service() {
     private lateinit var barView: LinearLayout
     private lateinit var dockView: LinearLayout
     private lateinit var dockParams: WindowManager.LayoutParams
+    private lateinit var xyBtn: Button
     private var editorView: LinearLayout? = null
 
     private var anchorX = 300f
@@ -96,7 +97,6 @@ class AimOverlayService : Service() {
             WindowManager.LayoutParams.TYPE_PHONE
         }
 
-        // 1. Pass-through 1/4-circle rainbow bands
         laserView = QuarterCircleCanvasView(this)
         val laserParams = WindowManager.LayoutParams(
             WindowManager.LayoutParams.MATCH_PARENT,
@@ -110,7 +110,6 @@ class AimOverlayService : Service() {
         ).apply { gravity = Gravity.TOP or Gravity.START }
         wm.addView(laserView, laserParams)
 
-        // 2. Draggable anchor grip for ⊕ crosshair
         gripView = GripHandleView(this)
         gripParams = WindowManager.LayoutParams(
             gripSize,
@@ -128,7 +127,6 @@ class AimOverlayService : Service() {
         setupGripDrag()
         wm.addView(gripView, gripParams)
 
-        // 3. Top mini control bar
         barView = buildControlBar()
         val barParams = WindowManager.LayoutParams(
             WindowManager.LayoutParams.WRAP_CONTENT,
@@ -143,7 +141,6 @@ class AimOverlayService : Service() {
         }
         wm.addView(barView, barParams)
 
-        // 4. Draggable 8-Color Timed Hold Button Dock
         dockView = buildColorDock()
         dockParams = WindowManager.LayoutParams(
             WindowManager.LayoutParams.WRAP_CONTENT,
@@ -193,6 +190,9 @@ class AimOverlayService : Service() {
         gripParams.y = (anchorY + gripOffsetY).toInt()
         try { wm.updateViewLayout(gripView, gripParams) } catch (_: Exception) {}
         laserView.invalidate()
+        if (::xyBtn.isInitialized) {
+            xyBtn.text = "📍 \${anchorX.toInt()},\${anchorY.toInt()}"
+        }
         getSharedPreferences("bamboo_laser_prefs", Context.MODE_PRIVATE)
             .edit().putFloat("ax", anchorX).putFloat("ay", anchorY).apply()
     }
@@ -266,7 +266,8 @@ class AimOverlayService : Service() {
         }
         dock.addView(dragTab)
 
-        for (i in 0 until 8) {
+        // Built top-to-bottom order to exactly match the target height
+        for (i in 7 downTo 0) {
             val rgb = palette[i]
             val fillCol = Color.rgb(rgb[0], rgb[1], rgb[2])
             val btn = Button(this).apply {
@@ -307,7 +308,7 @@ class AimOverlayService : Service() {
     private fun triggerColorHold(idx: Int) {
         val acc = HoldAccessibilityService.instance
         if (acc == null) {
-            Toast.makeText(this, "Pehle Settings > Accessibility > OmniBot ON karo", Toast.LENGTH_LONG).show()
+            Toast.makeText(this, "Accessibility ON karo", Toast.LENGTH_LONG).show()
             try {
                 startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).apply {
                     addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -458,9 +459,113 @@ class AimOverlayService : Service() {
             overlayType,
             WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
             PixelFormat.TRANSLUCENT
-        ).apply {
-            gravity = Gravity.CENTER
+        ).apply { gravity = Gravity.CENTER }
+        editorView = card
+        wm.addView(card, params)
+    }
+
+    private fun openXYCoordinatesEditor() {
+        closeTimeEditor()
+        val overlayType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+        } else {
+            @Suppress("DEPRECATION")
+            WindowManager.LayoutParams.TYPE_PHONE
         }
+
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            background = GradientDrawable().apply {
+                setColor(Color.argb(248, 15, 23, 42))
+                cornerRadius = 24f
+                setStroke(3, Color.parseColor("#38BDF8"))
+            }
+            setPadding(36, 28, 36, 28)
+        }
+
+        val header = TextView(this).apply {
+            text = "Edit 📍 X, Y Anchor Coords"
+            textSize = 15f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(Color.parseColor("#38BDF8"))
+            setPadding(0, 0, 0, 16)
+        }
+
+        val editRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+            setPadding(0, 0, 0, 20)
+        }
+
+        val xInput = EditText(this).apply {
+            setText(anchorX.toInt().toString())
+            inputType = InputType.TYPE_CLASS_NUMBER
+            textSize = 16f
+            setTextColor(Color.WHITE)
+            setBackgroundColor(Color.parseColor("#1E293B"))
+            gravity = Gravity.CENTER
+            setPadding(14, 10, 14, 10)
+            layoutParams = LinearLayout.LayoutParams(160, LinearLayout.LayoutParams.WRAP_CONTENT).apply { setMargins(0, 0, 16, 0) }
+        }
+
+        val yInput = EditText(this).apply {
+            setText(anchorY.toInt().toString())
+            inputType = InputType.TYPE_CLASS_NUMBER
+            textSize = 16f
+            setTextColor(Color.WHITE)
+            setBackgroundColor(Color.parseColor("#1E293B"))
+            gravity = Gravity.CENTER
+            setPadding(14, 10, 14, 10)
+            layoutParams = LinearLayout.LayoutParams(160, LinearLayout.LayoutParams.WRAP_CONTENT)
+        }
+
+        editRow.addView(TextView(this).apply { text = "X: "; setTextColor(Color.GRAY); textSize = 15f })
+        editRow.addView(xInput)
+        editRow.addView(TextView(this).apply { text = "Y: "; setTextColor(Color.GRAY); textSize = 15f })
+        editRow.addView(yInput)
+
+        val btnRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER }
+        val saveBtn = Button(this).apply {
+            text = "APPLY"
+            textSize = 12.5f
+            setTypeface(null, Typeface.BOLD)
+            setBackgroundColor(Color.parseColor("#38BDF8"))
+            setTextColor(Color.BLACK)
+            setPadding(28, 12, 28, 12)
+            setOnClickListener {
+                val nx = xInput.text.toString().toFloatOrNull() ?: anchorX
+                val ny = yInput.text.toString().toFloatOrNull() ?: anchorY
+                updateAnchor(nx, ny)
+                closeTimeEditor()
+            }
+        }
+        val cancelBtn = Button(this).apply {
+            text = "✕"
+            textSize = 12.5f
+            setBackgroundColor(Color.DKGRAY)
+            setTextColor(Color.WHITE)
+            setPadding(20, 12, 20, 12)
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { setMargins(12, 0, 0, 0) }
+            setOnClickListener { closeTimeEditor() }
+        }
+        btnRow.addView(saveBtn)
+        btnRow.addView(cancelBtn)
+
+        card.addView(header)
+        card.addView(editRow)
+        card.addView(btnRow)
+
+        val params = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            overlayType,
+            WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
+            PixelFormat.TRANSLUCENT
+        ).apply { gravity = Gravity.CENTER }
         editorView = card
         wm.addView(card, params)
     }
@@ -477,39 +582,50 @@ class AimOverlayService : Service() {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             setBackgroundColor(Color.argb(215, 15, 23, 42))
-            setPadding(12, 8, 12, 8)
+            setPadding(10, 8, 10, 8)
         }
 
         fun makeBtn(label: String, bg: Int, fg: Int = Color.WHITE): Button {
             return Button(this).apply {
                 text = label
-                textSize = 10.5f
+                textSize = 10f
                 setBackgroundColor(bg)
                 setTextColor(fg)
                 minWidth = 0; minimumWidth = 0
                 minHeight = 0; minimumHeight = 0
-                setPadding(15, 10, 15, 10)
+                setPadding(14, 10, 14, 10)
                 layoutParams = LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.WRAP_CONTENT,
                     LinearLayout.LayoutParams.WRAP_CONTENT
-                ).apply { setMargins(4, 0, 4, 0) }
+                ).apply { setMargins(3, 0, 3, 0) }
             }
         }
 
-        val nudgeRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        nudgeRow.addView(makeBtn("◀", Color.DKGRAY).apply { setOnClickListener { updateAnchor(anchorX - 2f, anchorY) } })
-        nudgeRow.addView(makeBtn("▲", Color.DKGRAY).apply { setOnClickListener { updateAnchor(anchorX, anchorY - 2f) } })
-        nudgeRow.addView(makeBtn("▼", Color.DKGRAY).apply { setOnClickListener { updateAnchor(anchorX, anchorY + 2f) } })
-        nudgeRow.addView(makeBtn("▶", Color.DKGRAY).apply { setOnClickListener { updateAnchor(anchorX + 2f, anchorY) } })
+        xyBtn = makeBtn("📍 \${anchorX.toInt()},\${anchorY.toInt()}", Color.parseColor("#1E293B"), Color.parseColor("#38BDF8"))
+        xyBtn.setOnClickListener { openXYCoordinatesEditor() }
 
-        val ringBtn = makeBtn("RING ${bandStep.toInt()}", Color.parseColor("#0284C7"))
+        val lockBtn = makeBtn("🔓 LOCK", Color.parseColor("#00C853"), Color.BLACK)
+        lockBtn.setOnClickListener {
+            isLocked = !isLocked
+            if (isLocked) {
+                lockBtn.text = "🔒"
+                lockBtn.setBackgroundColor(Color.parseColor("#F59E0B"))
+                gripView.visibility = View.GONE
+            } else {
+                lockBtn.text = "🔓 LOCK"
+                lockBtn.setBackgroundColor(Color.parseColor("#00C853"))
+                gripView.visibility = View.VISIBLE
+            }
+        }
+
+        val ringBtn = makeBtn("RING \${bandStep.toInt()}", Color.parseColor("#0284C7"))
         ringBtn.setOnClickListener {
             bandStep = when (bandStep.toInt()) {
                 38 -> 50f
                 50 -> 65f
                 else -> 38f
             }
-            ringBtn.text = "RING ${bandStep.toInt()}"
+            ringBtn.text = "RING \${bandStep.toInt()}"
             getSharedPreferences("bamboo_laser_prefs", Context.MODE_PRIVATE)
                 .edit().putFloat("step", bandStep).apply()
             laserView.invalidate()
@@ -521,33 +637,23 @@ class AimOverlayService : Service() {
             if (isEditMode) {
                 editBtn.text = "DONE MS"
                 editBtn.setBackgroundColor(Color.parseColor("#EC4899"))
-                Toast.makeText(this, "Ab kisi bhi color button par tap karke ms feed karo", Toast.LENGTH_SHORT).show()
             } else {
                 editBtn.text = "EDIT MS"
                 editBtn.setBackgroundColor(Color.parseColor("#7C3AED"))
             }
         }
 
-        val lockBtn = makeBtn("🔓 LOCK", Color.parseColor("#00C853"), Color.BLACK)
-        lockBtn.setOnClickListener {
-            isLocked = !isLocked
-            if (isLocked) {
-                lockBtn.text = "🔒"
-                lockBtn.setBackgroundColor(Color.parseColor("#F59E0B"))
-                gripView.visibility = View.GONE
-                nudgeRow.visibility = View.GONE
-            } else {
-                lockBtn.text = "🔓 LOCK"
-                lockBtn.setBackgroundColor(Color.parseColor("#00C853"))
-                gripView.visibility = View.VISIBLE
-                nudgeRow.visibility = View.VISIBLE
-            }
-        }
+        val nudgeRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        nudgeRow.addView(makeBtn("◀", Color.DKGRAY).apply { setOnClickListener { updateAnchor(anchorX - 2f, anchorY) } })
+        nudgeRow.addView(makeBtn("▲", Color.DKGRAY).apply { setOnClickListener { updateAnchor(anchorX, anchorY - 2f) } })
+        nudgeRow.addView(makeBtn("▼", Color.DKGRAY).apply { setOnClickListener { updateAnchor(anchorX, anchorY + 2f) } })
+        nudgeRow.addView(makeBtn("▶", Color.DKGRAY).apply { setOnClickListener { updateAnchor(anchorX + 2f, anchorY) } })
 
         val closeBtn = makeBtn("✕", Color.parseColor("#DC2626"))
         closeBtn.setOnClickListener { stopSelf() }
 
         row.addView(lockBtn)
+        row.addView(xyBtn)
         row.addView(ringBtn)
         row.addView(editBtn)
         row.addView(nudgeRow)
