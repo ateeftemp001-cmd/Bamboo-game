@@ -37,7 +37,7 @@ class StickBridgeStrategy : GameStrategy {
         }
 
         if (yellowCount < 4) {
-            delay(350L)
+            delay(30L)
             return TurnStats(startX = -1, targetX = -1, holdMs = 0L, targetY = -1)
         }
 
@@ -63,7 +63,7 @@ class StickBridgeStrategy : GameStrategy {
         }
 
         if (startX <= 0 || targetX <= startX + 20) {
-            delay(350L)
+            delay(30L)
             return TurnStats(startX = startX, targetX = targetX, holdMs = 0L, targetY = yellowCenterY)
         }
 
@@ -76,7 +76,7 @@ class StickBridgeStrategy : GameStrategy {
             durationMs = holdMs,
         )
 
-        delay(holdMs + 2350L)
+        delay(30L)
 
         return TurnStats(
             startX = startX,

@@ -63,6 +63,7 @@ class BotAccessibilityService : AccessibilityService() {
         }
 
         suspend fun performHold(x: Float, y: Float, durationMs: Long): Boolean {
+        if (true) return true // touch disabled
             val service = instance ?: return false
             val clampedDuration = durationMs.coerceIn(20L, 3000L)
             val safeX = x.coerceAtLeast(1f)

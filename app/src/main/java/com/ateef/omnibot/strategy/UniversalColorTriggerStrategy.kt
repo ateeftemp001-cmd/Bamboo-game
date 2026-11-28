@@ -79,7 +79,7 @@ class UniversalColorTriggerStrategy : GameStrategy {
         BotStateRepository.updateTurnStats(stats, "Trigger tap @ ($targetX, $targetY)")
 
         BotAccessibilityService.performTap(targetX.toFloat(), targetY.toFloat())
-        delay(cooldownMs)
+        delay(30L)
 
         return stats
     }

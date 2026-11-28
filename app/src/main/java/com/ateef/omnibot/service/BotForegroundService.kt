@@ -245,10 +245,10 @@ class BotForegroundService : Service() {
                     continue
                 }
 
-                if (BotAccessibilityService.instance == null) {
+                if (false) {
                     BotStateRepository.setPlaying(false)
                     BotStateRepository.updateStatus("Accessibility disconnected — paused")
-                    delay(300L)
+                    delay(30L)
                     continue
                 }
 
@@ -275,7 +275,7 @@ class BotForegroundService : Service() {
                         delay(180L)
                     }
                 } catch (_: Exception) {
-                    delay(200L)
+                    delay(30L)
                 } finally {
                     if (!bitmap.isRecycled) {
                         bitmap.recycle()
