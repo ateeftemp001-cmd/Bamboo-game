@@ -11,7 +11,9 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.DashPathEffect
 import android.graphics.Paint
+import android.graphics.Path
 import android.graphics.PixelFormat
+import android.graphics.RectF
 import android.os.Build
 import android.os.IBinder
 import android.view.Gravity
@@ -24,7 +26,7 @@ import android.widget.LinearLayout
 class AimOverlayService : Service() {
 
     private lateinit var wm: WindowManager
-    private lateinit var laserView: LaserCanvasView
+    private lateinit var laserView: QuarterCircleCanvasView
     private lateinit var gripView: GripHandleView
     private lateinit var gripParams: WindowManager.LayoutParams
     private lateinit var barView: LinearLayout
@@ -32,6 +34,7 @@ class AimOverlayService : Service() {
     private var anchorX = 300f
     private var anchorY = 1400f
     private var isLocked = false
+    private var bandStep = 50f
 
     private val gripOffsetX = -110
     private val gripOffsetY = 55
@@ -48,6 +51,7 @@ class AimOverlayService : Service() {
         val prefs = getSharedPreferences("bamboo_laser_prefs", Context.MODE_PRIVATE)
         anchorX = prefs.getFloat("ax", dm.widthPixels * 0.26f)
         anchorY = prefs.getFloat("ay", dm.heightPixels * 0.63f)
+        bandStep = prefs.getFloat("step", 50f)
 
         val overlayType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
@@ -56,8 +60,7 @@ class AimOverlayService : Service() {
             WindowManager.LayoutParams.TYPE_PHONE
         }
 
-        // 1. Full-screen pass-through 45-degree geometry laser canvas
-        laserView = LaserCanvasView(this)
+        laserView = QuarterCircleCanvasView(this)
         val laserParams = WindowManager.LayoutParams(
             WindowManager.LayoutParams.MATCH_PARENT,
             WindowManager.LayoutParams.MATCH_PARENT,
@@ -72,7 +75,6 @@ class AimOverlayService : Service() {
         }
         wm.addView(laserView, laserParams)
 
-        // 2. Offset thumb drag grip (so finger never covers the pillar corner)
         gripView = GripHandleView(this)
         gripParams = WindowManager.LayoutParams(
             gripSize,
@@ -90,7 +92,6 @@ class AimOverlayService : Service() {
         setupGripDrag()
         wm.addView(gripView, gripParams)
 
-        // 3. Top floating mini control pill (Lock / Fine-tune / Close)
         barView = buildControlBar()
         val barParams = WindowManager.LayoutParams(
             WindowManager.LayoutParams.WRAP_CONTENT,
@@ -111,7 +112,7 @@ class AimOverlayService : Service() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val ch = NotificationChannel(
                 channelId,
-                "45° Laser Aim Overlay",
+                "1/4 Circle Aim Overlay",
                 NotificationManager.IMPORTANCE_LOW
             )
             (getSystemService(NOTIFICATION_SERVICE) as NotificationManager).createNotificationChannel(ch)
@@ -123,8 +124,8 @@ class AimOverlayService : Service() {
             Notification.Builder(this)
         }
         val notif = builder
-            .setContentTitle("Bamboo 45° Aim Active")
-            .setContentText("Align ⊕ to pillar edge & tap Lock")
+            .setContentTitle("Bamboo 1/4 Circle Aim Active")
+            .setContentText("Match target pillar color band to bamboo tip")
             .setSmallIcon(android.R.drawable.ic_menu_compass)
             .build()
 
@@ -182,24 +183,24 @@ class AimOverlayService : Service() {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             setBackgroundColor(Color.argb(215, 15, 23, 42))
-            setPadding(16, 8, 16, 8)
+            setPadding(14, 8, 14, 8)
         }
 
         fun makeBtn(label: String, bg: Int, fg: Int = Color.WHITE): Button {
             return Button(this).apply {
                 text = label
-                textSize = 12f
+                textSize = 11f
                 setBackgroundColor(bg)
                 setTextColor(fg)
                 minWidth = 0
                 minimumWidth = 0
                 minHeight = 0
                 minimumHeight = 0
-                setPadding(20, 10, 20, 10)
+                setPadding(18, 10, 18, 10)
                 layoutParams = LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.WRAP_CONTENT,
                     LinearLayout.LayoutParams.WRAP_CONTENT
-                ).apply { setMargins(6, 0, 6, 0) }
+                ).apply { setMargins(5, 0, 5, 0) }
             }
         }
 
@@ -210,6 +211,19 @@ class AimOverlayService : Service() {
         nudgeRow.addView(makeBtn("▲", Color.DKGRAY).apply { setOnClickListener { updateAnchor(anchorX, anchorY - 2f) } })
         nudgeRow.addView(makeBtn("▼", Color.DKGRAY).apply { setOnClickListener { updateAnchor(anchorX, anchorY + 2f) } })
         nudgeRow.addView(makeBtn("▶", Color.DKGRAY).apply { setOnClickListener { updateAnchor(anchorX + 2f, anchorY) } })
+
+        val ringBtn = makeBtn("RING \${bandStep.toInt()}", Color.parseColor("#0284C7"))
+        ringBtn.setOnClickListener {
+            bandStep = when (bandStep.toInt()) {
+                38 -> 50f
+                50 -> 65f
+                else -> 38f
+            }
+            ringBtn.text = "RING \${bandStep.toInt()}"
+            getSharedPreferences("bamboo_laser_prefs", Context.MODE_PRIVATE)
+                .edit().putFloat("step", bandStep).apply()
+            laserView.invalidate()
+        }
 
         val lockBtn = makeBtn("🔓 LOCK", Color.parseColor("#00C853"), Color.BLACK)
         lockBtn.setOnClickListener {
@@ -231,6 +245,7 @@ class AimOverlayService : Service() {
         closeBtn.setOnClickListener { stopSelf() }
 
         row.addView(lockBtn)
+        row.addView(ringBtn)
         row.addView(nudgeRow)
         row.addView(closeBtn)
         return row
@@ -245,7 +260,7 @@ class AimOverlayService : Service() {
 
     inner class GripHandleView(ctx: Context) : View(ctx) {
         private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.argb(210, 255, 193, 7)
+            color = Color.argb(215, 255, 193, 7)
             style = Paint.Style.FILL
         }
         private val ringPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -269,37 +284,30 @@ class AimOverlayService : Service() {
         }
     }
 
-    inner class LaserCanvasView(ctx: Context) : View(ctx) {
-        private val laserPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.parseColor("#00FF88")
-            strokeWidth = 5f
+    inner class QuarterCircleCanvasView(ctx: Context) : View(ctx) {
+        private val bandPath = Path()
+        private val innerOval = RectF()
+        private val outerOval = RectF()
+
+        private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.FILL
+        }
+        private val arcPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.STROKE
+            strokeWidth = 3.5f
+        }
+        private val dotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.FILL
         }
         private val axisPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.argb(170, 0, 229, 255)
-            strokeWidth = 3f
-            style = Paint.Style.STROKE
-            pathEffect = DashPathEffect(floatArrayOf(14f, 10f), 0f)
-        }
-        private val hGridPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.argb(135, 255, 255, 255)
+            color = Color.argb(180, 255, 255, 255)
             strokeWidth = 2.5f
             style = Paint.Style.STROKE
-            pathEffect = DashPathEffect(floatArrayOf(10f, 10f), 0f)
-        }
-        private val vDropPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.argb(95, 0, 255, 136)
-            strokeWidth = 2f
-            style = Paint.Style.STROKE
-            pathEffect = DashPathEffect(floatArrayOf(8f, 12f), 0f)
-        }
-        private val nodePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.parseColor("#FFD166")
-            style = Paint.Style.FILL
+            pathEffect = DashPathEffect(floatArrayOf(12f, 10f), 0f)
         }
         private val originPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.parseColor("#FF3B30")
-            strokeWidth = 5f
+            strokeWidth = 4.5f
             style = Paint.Style.STROKE
         }
         private val pointerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -308,44 +316,68 @@ class AimOverlayService : Service() {
             style = Paint.Style.STROKE
         }
 
+        // 8 distinct bright/light colors so adjacent 1/4-circle gaps never blend
+        private val palette = arrayOf(
+            intArrayOf(0, 229, 255),    // Light Cyan
+            intArrayOf(118, 255, 3),    // Light Lime Green
+            intArrayOf(255, 214, 0),    // Light Warm Yellow
+            intArrayOf(255, 110, 64),   // Light Coral Orange
+            intArrayOf(255, 64, 129),   // Light Pink Magenta
+            intArrayOf(179, 136, 255),  // Light Lavender
+            intArrayOf(29, 233, 182),   // Light Mint Teal
+            intArrayOf(64, 196, 255)    // Light Sky Blue
+        )
+
         override fun onDraw(canvas: Canvas) {
-            val maxSpan = (width - anchorX).coerceAtLeast(100f)
+            val maxR = minOf(width - anchorX, anchorY - 40f).coerceAtLeast(80f)
 
-            // 1. Vertical axis straight up where the bamboo grows
-            canvas.drawLine(anchorX, anchorY, anchorX, (anchorY - maxSpan - 80f).coerceAtLeast(0f), axisPaint)
+            var r1 = 0f
+            var idx = 0
+            while (r1 < maxR) {
+                val r2 = (r1 + bandStep).coerceAtMost(maxR)
+                val rgb = palette[idx % palette.size]
 
-            // 2. Horizontal base reference line across pillar tops
-            canvas.drawLine(0f, anchorY, width.toFloat(), anchorY, axisPaint)
+                fillPaint.color = Color.argb(56, rgb[0], rgb[1], rgb[2])
+                arcPaint.color = Color.argb(215, rgb[0], rgb[1], rgb[2])
+                dotPaint.color = Color.argb(245, rgb[0], rgb[1], rgb[2])
 
-            // 3. Step grid along exact 45-degree slope (dx == dy)
-            val step = 60f
-            var d = step
-            while (d <= maxSpan) {
-                val px = anchorX + d
-                val py = anchorY - d
-                if (py < 40f) break
+                outerOval.set(anchorX - r2, anchorY - r2, anchorX + r2, anchorY + r2)
+                bandPath.reset()
+                if (r1 <= 0.5f) {
+                    bandPath.moveTo(anchorX, anchorY)
+                    bandPath.arcTo(outerOval, 270f, 90f, false)
+                    bandPath.close()
+                } else {
+                    innerOval.set(anchorX - r1, anchorY - r1, anchorX + r1, anchorY + r1)
+                    bandPath.arcTo(outerOval, 270f, 90f, true)
+                    bandPath.lineTo(anchorX + r1, anchorY)
+                    bandPath.arcTo(innerOval, 360f, -90f, false)
+                    bandPath.close()
+                }
 
-                // Horizontal release level line from 45° node leftwards to growing bamboo axis
-                canvas.drawLine(anchorX, py, px, py, hGridPaint)
+                // 1. Fill the exact gap between r1 and r2 with a light translucent color
+                canvas.drawPath(bandPath, fillPaint)
 
-                // Vertical alignment drop line down to target pillar center
-                canvas.drawLine(px, py, px, (anchorY + 140f).coerceAtMost(height.toFloat()), vDropPaint)
+                // 2. Draw crisp 1/4-circle arc along the outer edge of this band
+                canvas.drawArc(outerOval, 270f, 90f, false, arcPaint)
 
-                // Intersection node dot on the 45° laser
-                canvas.drawCircle(px, py, 6f, nodePaint)
-                d += step
+                // 3. Matching color dots on vertical bamboo axis & horizontal target pillar axis
+                canvas.drawCircle(anchorX, anchorY - r2, 5.5f, dotPaint)
+                canvas.drawCircle(anchorX + r2, anchorY, 5.5f, dotPaint)
+
+                r1 += bandStep
+                idx++
             }
 
-            // 4. Main 45-degree diagonal laser line
-            val endSpan = minOf(maxSpan, anchorY - 40f).coerceAtLeast(40f)
-            canvas.drawLine(anchorX, anchorY, anchorX + endSpan, anchorY - endSpan, laserPaint)
+            // Vertical bamboo axis & horizontal pillar-top baseline
+            canvas.drawLine(anchorX, anchorY, anchorX, (anchorY - maxR - 30f).coerceAtLeast(10f), axisPaint)
+            canvas.drawLine(0f, anchorY, width.toFloat(), anchorY, axisPaint)
 
-            // 5. Exact origin crosshair (⊕) at bamboo root
-            canvas.drawCircle(anchorX, anchorY, 18f, originPaint)
-            canvas.drawLine(anchorX - 28f, anchorY, anchorX + 28f, anchorY, originPaint)
-            canvas.drawLine(anchorX, anchorY - 28f, anchorX, anchorY + 28f, originPaint)
+            // Exact origin crosshair (⊕) at bamboo root
+            canvas.drawCircle(anchorX, anchorY, 16f, originPaint)
+            canvas.drawLine(anchorX - 24f, anchorY, anchorX + 24f, anchorY, originPaint)
+            canvas.drawLine(anchorX, anchorY - 24f, anchorX, anchorY + 24f, originPaint)
 
-            // 6. Connector line from offset drag grip to origin crosshair when unlocked
             if (!isLocked) {
                 val gx = anchorX + gripOffsetX + (gripSize / 2f)
                 val gy = anchorY + gripOffsetY + (gripSize / 2f)
