@@ -16,8 +16,9 @@ import android.widget.Toast
 
 class MainActivity : Activity() {
 
-    private lateinit var statusText: TextView
-    private lateinit var actionBtn: Button
+    private lateinit var overlayBtn: Button
+    private lateinit var accBtn: Button
+    private lateinit var startBtn: Button
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -26,63 +27,72 @@ class MainActivity : Activity() {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
             setBackgroundColor(Color.parseColor("#0D1117"))
-            setPadding(56, 56, 56, 56)
+            setPadding(52, 52, 52, 52)
         }
 
         val title = TextView(this).apply {
-            text = "BAMBOO 45° LASER AIM"
-            textSize = 22f
+            text = "BAMBOO 1/4 CIRCLE + COLOR HOLD"
+            textSize = 20f
             setTypeface(null, Typeface.BOLD)
             setTextColor(Color.parseColor("#00FFAA"))
             gravity = Gravity.CENTER
         }
 
         val guide = TextView(this).apply {
-            text = "1. START dabao aur Bamboo game kholo.\n" +
-                   "2. Drag grip (✥) se ⊕ crosshair ko left pillar ke top-right kone (bamboo ki jad) par set karo.\n" +
-                   "3. 🔒 LOCK dabao.\n" +
-                   "4. Agle pillar ke center ke upar jahan 45° line mile, uski horizontal line par bamboo pahunchte hi chhod do!"
-            textSize = 14f
+            text = "1. Dono permissions ON karo (Overlay + Hold Service).\n" +
+                   "2. START dabao aur Bamboo game kholo.\n" +
+                   "3. Kisi bhi color button par LONG-PRESS karke (ya EDIT MS se) uska hold time (ms) feed karo.\n" +
+                   "4. Agla pillar jis color ring par ho, bas us color button par TAP karo!"
+            textSize = 13.5f
             setTextColor(Color.parseColor("#C9D1D9"))
-            setPadding(0, 36, 0, 48)
+            setPadding(0, 32, 0, 40)
             setLineSpacing(8f, 1.1f)
         }
 
-        statusText = TextView(this).apply {
-            textSize = 13f
-            setTextColor(Color.parseColor("#FFD166"))
-            gravity = Gravity.CENTER
-            setPadding(0, 0, 0, 24)
+        overlayBtn = Button(this).apply {
+            textSize = 14f
+            setTypeface(null, Typeface.BOLD)
+            setPadding(36, 26, 36, 26)
         }
 
-        actionBtn = Button(this).apply {
-            textSize = 16f
+        accBtn = Button(this).apply {
+            textSize = 14f
             setTypeface(null, Typeface.BOLD)
-            setPadding(48, 32, 48, 32)
+            setPadding(36, 26, 36, 26)
+        }
+
+        startBtn = Button(this).apply {
+            text = "START 1/4 CIRCLE + BUTTONS"
+            textSize = 15f
+            setTypeface(null, Typeface.BOLD)
+            setBackgroundColor(Color.parseColor("#00C853"))
+            setTextColor(Color.BLACK)
+            setPadding(36, 30, 36, 30)
         }
 
         val stopBtn = Button(this).apply {
             text = "STOP OVERLAY"
-            textSize = 14f
+            textSize = 13f
             setTextColor(Color.WHITE)
             setBackgroundColor(Color.parseColor("#B91C1C"))
-            setPadding(40, 24, 40, 24)
+            setPadding(36, 22, 36, 22)
             setOnClickListener {
                 stopService(Intent(this@MainActivity, AimOverlayService::class.java))
                 Toast.makeText(this@MainActivity, "Overlay Stopped", Toast.LENGTH_SHORT).show()
             }
         }
 
-        val spacer = LinearLayout.LayoutParams(
+        val lp = LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT,
             LinearLayout.LayoutParams.WRAP_CONTENT
-        ).apply { bottomMargin = 28 }
+        ).apply { bottomMargin = 24 }
 
         root.addView(title)
         root.addView(guide)
-        root.addView(statusText)
-        root.addView(actionBtn, spacer)
-        root.addView(stopBtn, spacer)
+        root.addView(overlayBtn, lp)
+        root.addView(accBtn, lp)
+        root.addView(startBtn, lp)
+        root.addView(stopBtn, lp)
         setContentView(root)
     }
 
@@ -91,37 +101,44 @@ class MainActivity : Activity() {
         refreshUi()
     }
 
-    private fun canDraw(): Boolean {
-        return Build.VERSION.SDK_INT < Build.VERSION_CODES.M || Settings.canDrawOverlays(this)
-    }
+    private fun canDraw(): Boolean =
+        Build.VERSION.SDK_INT < Build.VERSION_CODES.M || Settings.canDrawOverlays(this)
 
     private fun refreshUi() {
-        if (!canDraw()) {
-            statusText.text = "Permission Required: Display Over Other Apps"
-            actionBtn.text = "GRANT OVERLAY PERMISSION"
-            actionBtn.setBackgroundColor(Color.parseColor("#D97706"))
-            actionBtn.setTextColor(Color.WHITE)
-            actionBtn.setOnClickListener {
-                val intent = Intent(
-                    Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-                    Uri.parse("package:$packageName")
-                )
-                startActivity(intent)
-            }
+        if (canDraw()) {
+            overlayBtn.text = "✓ OVERLAY PERMISSION READY"
+            overlayBtn.setBackgroundColor(Color.parseColor("#1E293B"))
+            overlayBtn.setTextColor(Color.parseColor("#4ADE80"))
         } else {
-            statusText.text = "Ready! No Accessibility or Screen Capture needed."
-            actionBtn.text = "START 45° LASER AIM"
-            actionBtn.setBackgroundColor(Color.parseColor("#00C853"))
-            actionBtn.setTextColor(Color.BLACK)
-            actionBtn.setOnClickListener {
-                val svc = Intent(this, AimOverlayService::class.java)
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                    startForegroundService(svc)
-                } else {
-                    startService(svc)
-                }
-                moveTaskToBack(true)
+            overlayBtn.text = "1. GRANT OVERLAY PERMISSION"
+            overlayBtn.setBackgroundColor(Color.parseColor("#D97706"))
+            overlayBtn.setTextColor(Color.WHITE)
+        }
+        overlayBtn.setOnClickListener {
+            startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
+        }
+
+        if (HoldAccessibilityService.instance != null) {
+            accBtn.text = "✓ HOLD TOUCH SERVICE READY"
+            accBtn.setBackgroundColor(Color.parseColor("#1E293B"))
+            accBtn.setTextColor(Color.parseColor("#4ADE80"))
+        } else {
+            accBtn.text = "2. ENABLE HOLD TOUCH SERVICE"
+            accBtn.setBackgroundColor(Color.parseColor("#2563EB"))
+            accBtn.setTextColor(Color.WHITE)
+        }
+        accBtn.setOnClickListener {
+            startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+        }
+
+        startBtn.setOnClickListener {
+            if (!canDraw()) {
+                Toast.makeText(this, "Pehle Overlay Permission ON karo", Toast.LENGTH_SHORT).show()
+                return@setOnClickListener
             }
+            val svc = Intent(this, AimOverlayService::class.java)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) startForegroundService(svc) else startService(svc)
+            moveTaskToBack(true)
         }
     }
 }
