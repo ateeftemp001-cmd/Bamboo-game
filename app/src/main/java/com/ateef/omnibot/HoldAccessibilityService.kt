@@ -3,7 +3,10 @@ package com.ateef.omnibot
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
 import android.content.Intent
+import android.graphics.Bitmap
 import android.graphics.Path
+import android.os.Build
+import android.view.Display
 import android.view.accessibility.AccessibilityEvent
 
 class HoldAccessibilityService : AccessibilityService() {
@@ -48,5 +51,39 @@ class HoldAccessibilityService : AccessibilityService() {
                 onDone?.invoke()
             }
         }, null)
+    }
+
+    fun captureScreenBitmap(onResult: (Bitmap?) -> Unit) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+            onResult(null)
+            return
+        }
+        try {
+            takeScreenshot(
+                Display.DEFAULT_DISPLAY,
+                mainExecutor,
+                object : TakeScreenshotCallback {
+                    override fun onSuccess(screenshot: ScreenshotResult) {
+                        try {
+                            val hwBuffer = screenshot.hardwareBuffer
+                            val colorSpace = screenshot.colorSpace
+                            val hwBmp = Bitmap.wrapHardwareBuffer(hwBuffer, colorSpace)
+                            val softBmp = hwBmp?.copy(Bitmap.Config.ARGB_8888, false)
+                            hwBmp?.recycle()
+                            hwBuffer.close()
+                            onResult(softBmp)
+                        } catch (_: Exception) {
+                            onResult(null)
+                        }
+                    }
+
+                    override fun onFailure(errorCode: Int) {
+                        onResult(null)
+                    }
+                }
+            )
+        } catch (_: Exception) {
+            onResult(null)
+        }
     }
 }

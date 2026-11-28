@@ -7,6 +7,7 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.DashPathEffect
@@ -31,6 +32,7 @@ import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
+import kotlin.math.abs
 
 class AimOverlayService : Service() {
 
@@ -38,40 +40,107 @@ class AimOverlayService : Service() {
     private lateinit var laserView: QuarterCircleCanvasView
     private lateinit var gripView: GripHandleView
     private lateinit var gripParams: WindowManager.LayoutParams
+    private lateinit var yellowView: YellowTargetView
+    private lateinit var yellowParams: WindowManager.LayoutParams
     private lateinit var barView: LinearLayout
     private lateinit var dockView: LinearLayout
     private lateinit var dockParams: WindowManager.LayoutParams
     private lateinit var xyBtn: Button
+    private lateinit var autoBtn: Button
     private var editorView: LinearLayout? = null
 
     private var anchorX = 300f
     private var anchorY = 1400f
+    private var yellowX = 480f
     private var isLocked = false
     private var isEditMode = false
     private var isHolding = false
+    private var isAutoMode = false
     private var bandStep = 65f
+
+    private var lastStableX = -1f
+    private var stableHits = 0
+    private var waitingForNextTower = false
 
     private val gripOffsetX = -135
     private val gripOffsetY = 55
-    private val gripSize = 100
+    private val gripSize = 96
+    private val yellowSize = 68
     private val uiHandler = Handler(Looper.getMainLooper())
 
     private val colorNames = arrayOf(
-        "Cyan", "Lime", "Yellow", "Orange", "Pink", "Lavender", "Mint", "Blue"
+        "Cyan", "Green", "Yellow", "Orange", "Red", "Lavender", "Mint", "Blue"
     )
     private val palette = arrayOf(
         intArrayOf(0, 229, 255),    // 0: Cyan (Ring #1)
-        intArrayOf(118, 255, 3),    // 1: Lime Green (Ring #2)
+        intArrayOf(118, 255, 3),    // 1: Green (Ring #2)
         intArrayOf(255, 214, 0),    // 2: Yellow (Ring #3)
-        intArrayOf(255, 110, 64),   // 3: Orange (Ring #4)
-        intArrayOf(255, 64, 129),   // 4: Pink (Ring #5)
+        intArrayOf(255, 138, 0),    // 3: Orange (Ring #4)
+        intArrayOf(255, 45, 85),    // 4: Red (Ring #5)
         intArrayOf(179, 136, 255),  // 5: Lavender (Ring #6)
         intArrayOf(29, 233, 182),   // 6: Mint (Ring #7)
-        intArrayOf(64, 196, 255)    // 7: Sky Blue (Ring #8)
+        intArrayOf(64, 196, 255)    // 7: Blue (Ring #8)
     )
     private val defaultHoldMs = longArrayOf(160L, 280L, 400L, 520L, 640L, 760L, 880L, 1000L)
     private val holdTimes = LongArray(8)
     private val colorBtns = arrayOfNulls<Button>(8)
+
+    private val autoScanRunnable = object : Runnable {
+        override fun run() {
+            if (!isAutoMode) return
+            if (isHolding) {
+                uiHandler.postDelayed(this, 120L)
+                return
+            }
+            val acc = HoldAccessibilityService.instance
+            if (acc == null) {
+                setAutoMode(false)
+                Toast.makeText(this@AimOverlayService, "Pehle Accessibility > OmniBot ON karo", Toast.LENGTH_LONG).show()
+                return
+            }
+            acc.captureScreenBitmap { bmp ->
+                if (!isAutoMode) {
+                    bmp?.recycle()
+                    return@captureScreenBitmap
+                }
+                if (bmp != null) {
+                    val detectedCenter = detectNextTowerCenter(bmp)
+                    bmp.recycle()
+                    if (detectedCenter != null) {
+                        updateYellowTarget(detectedCenter)
+                        if (waitingForNextTower) {
+                            // Wait until tower moves/scrolls or clears before re-arming
+                            if (abs(detectedCenter - lastStableX) > 18f) {
+                                waitingForNextTower = false
+                                stableHits = 0
+                            }
+                        } else {
+                            if (abs(detectedCenter - lastStableX) <= 5f) {
+                                stableHits++
+                            } else {
+                                lastStableX = detectedCenter
+                                stableHits = 1
+                            }
+                            // Trigger automatically once tower stops scrolling (2 stable frames)
+                            if (stableHits >= 2) {
+                                val bandIdx = getBandIndexForX(detectedCenter)
+                                waitingForNextTower = true
+                                stableHits = 0
+                                triggerColorHold(bandIdx, fromAuto = true)
+                            }
+                        }
+                    } else {
+                        // Gap empty / camera scrolling
+                        waitingForNextTower = false
+                        stableHits = 0
+                    }
+                }
+                if (isAutoMode) {
+                    uiHandler.postDelayed(this, 130L)
+                }
+            }
+        }
+    }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -85,6 +154,7 @@ class AimOverlayService : Service() {
         anchorX = prefs.getFloat("ax", dm.widthPixels * 0.26f)
         anchorY = prefs.getFloat("ay", dm.heightPixels * 0.63f)
         bandStep = prefs.getFloat("step_v2", 65f)
+        yellowX = (anchorX + bandStep * 1.5f).coerceIn(anchorX + 20f, dm.widthPixels - 30f)
 
         for (i in 0 until 8) {
             holdTimes[i] = prefs.getLong("hold_$i", defaultHoldMs[i])
@@ -97,7 +167,7 @@ class AimOverlayService : Service() {
             WindowManager.LayoutParams.TYPE_PHONE
         }
 
-        // 1. Pass-through 1/4-circle rainbow bands (65 ring default)
+        // 1. Pass-through 1/4-circle rainbow bands (65 ring)
         laserView = QuarterCircleCanvasView(this)
         val laserParams = WindowManager.LayoutParams(
             WindowManager.LayoutParams.MATCH_PARENT,
@@ -129,7 +199,25 @@ class AimOverlayService : Service() {
         setupGripDrag()
         wm.addView(gripView, gripParams)
 
-        // 3. Top control bar with 📍 X, Y button
+        // 3. Yellow Target Marker (🎯 = center of tower 🎍)
+        yellowView = YellowTargetView(this)
+        yellowParams = WindowManager.LayoutParams(
+            yellowSize,
+            yellowSize,
+            overlayType,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+            PixelFormat.TRANSLUCENT
+        ).apply {
+            gravity = Gravity.TOP or Gravity.START
+            x = (yellowX - yellowSize / 2f).toInt()
+            y = (anchorY - yellowSize / 2f).toInt()
+        }
+        setupYellowDrag()
+        wm.addView(yellowView, yellowParams)
+
+        // 4. Top control bar with AUTO toggle + 📍 X, Y button
         barView = buildControlBar()
         val barParams = WindowManager.LayoutParams(
             WindowManager.LayoutParams.WRAP_CONTENT,
@@ -144,7 +232,7 @@ class AimOverlayService : Service() {
         }
         wm.addView(barView, barParams)
 
-        // 4. Horizontal 8-color button row aligned right at the bottom edge of the 65-ring 1/4 circle
+        // 5. Horizontal 8-color button row directly under the 65-ring circle
         dockView = buildColorDock()
         dockParams = WindowManager.LayoutParams(
             WindowManager.LayoutParams.WRAP_CONTENT,
@@ -160,6 +248,113 @@ class AimOverlayService : Service() {
             y = calcDockY(dm.heightPixels)
         }
         wm.addView(dockView, dockParams)
+        highlightMatchedColorButton()
+    }
+
+    private fun getBandIndexForX(targetX: Float): Int {
+        val dist = (targetX - anchorX).coerceAtLeast(0f)
+        return (dist / bandStep).toInt().coerceIn(0, 7)
+    }
+
+    private fun highlightMatchedColorButton() {
+        val activeIdx = getBandIndexForX(yellowX)
+        for (i in 0 until 8) {
+            val rgb = palette[i]
+            val fillCol = Color.rgb(rgb[0], rgb[1], rgb[2])
+            val isMatch = (i == activeIdx)
+            colorBtns[i]?.background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(fillCol)
+                setStroke(if (isMatch) 6 else 2, if (isMatch) Color.parseColor("#FFD600") else Color.WHITE)
+            }
+        }
+        yellowView.invalidate()
+        laserView.invalidate()
+    }
+
+    private fun updateYellowTarget(newYellowX: Float) {
+        val dm = resources.displayMetrics
+        yellowX = newYellowX.coerceIn(anchorX + 5f, dm.widthPixels - 20f)
+        yellowParams.x = (yellowX - yellowSize / 2f).toInt()
+        yellowParams.y = (anchorY - yellowSize / 2f).toInt()
+        try { wm.updateViewLayout(yellowView, yellowParams) } catch (_: Exception) {}
+        highlightMatchedColorButton()
+    }
+
+    private fun detectNextTowerCenter(bmp: Bitmap): Float? {
+        val startX = (anchorX + 26f).toInt().coerceIn(10, bmp.width - 30)
+        val endX = (anchorX + bandStep * 8f + 35f).toInt().coerceIn(startX + 10, bmp.width - 10)
+        val skyY = (anchorY - 28f).toInt().coerceIn(4, bmp.height - 10)
+        val bodyY1 = (anchorY + 22f).toInt().coerceIn(4, bmp.height - 10)
+        val bodyY2 = (anchorY + 38f).toInt().coerceIn(4, bmp.height - 10)
+
+        fun colorDiff(c1: Int, c2: Int): Int {
+            return abs(Color.red(c1) - Color.red(c2)) +
+                abs(Color.green(c1) - Color.green(c2)) +
+                abs(Color.blue(c1) - Color.blue(c2))
+        }
+
+        var inTower = false
+        var runStart = -1
+        var x = startX
+        while (x <= endX) {
+            val skyPix = bmp.getPixel(x, skyY)
+            val b1 = bmp.getPixel(x, bodyY1)
+            val b2 = bmp.getPixel(x, bodyY2)
+            val isSolid = colorDiff(skyPix, b1) > 65 && colorDiff(skyPix, b2) > 65
+            if (isSolid) {
+                if (!inTower) {
+                    inTower = true
+                    runStart = x
+                }
+            } else {
+                if (inTower) {
+                    val runWidth = x - runStart
+                    if (runWidth in 18..320) {
+                        return (runStart + x) / 2f
+                    }
+                    inTower = false
+                }
+            }
+            x += 2
+        }
+        if (inTower) {
+            val runWidth = endX - runStart
+            if (runWidth in 18..320) {
+                return (runStart + endX) / 2f
+            }
+        }
+        return null
+    }
+
+    private fun setAutoMode(enable: Boolean) {
+        if (enable) {
+            val acc = HoldAccessibilityService.instance
+            if (acc == null) {
+                Toast.makeText(this, "Pehle Settings > Accessibility > OmniBot ON karo", Toast.LENGTH_LONG).show()
+                try {
+                    startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).apply {
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    })
+                } catch (_: Exception) {}
+                return
+            }
+            isAutoMode = true
+            stableHits = 0
+            waitingForNextTower = false
+            lastStableX = -1f
+            autoBtn.text = "🤖 AUTO: ON"
+            autoBtn.setBackgroundColor(Color.parseColor("#00C853"))
+            autoBtn.setTextColor(Color.BLACK)
+            uiHandler.removeCallbacks(autoScanRunnable)
+            uiHandler.post(autoScanRunnable)
+        } else {
+            isAutoMode = false
+            uiHandler.removeCallbacks(autoScanRunnable)
+            autoBtn.text = "🤖 AUTO: OFF"
+            autoBtn.setBackgroundColor(Color.parseColor("#334155"))
+            autoBtn.setTextColor(Color.WHITE)
+        }
     }
 
     private fun calcDockX(screenW: Int): Int {
@@ -168,14 +363,14 @@ class AimOverlayService : Service() {
     }
 
     private fun calcDockY(screenH: Int): Int {
-        val desired = (anchorY + 22f).toInt()
+        val desired = (anchorY + 24f).toInt()
         return desired.coerceIn(120, (screenH - 90).coerceAtLeast(120))
     }
 
     private fun startAsForeground() {
         val channelId = "bamboo_laser_channel"
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val ch = NotificationChannel(channelId, "1/4 Circle Color Hold", NotificationManager.IMPORTANCE_LOW)
+            val ch = NotificationChannel(channelId, "1/4 Circle Auto Color Hold", NotificationManager.IMPORTANCE_LOW)
             (getSystemService(NOTIFICATION_SERVICE) as NotificationManager).createNotificationChannel(ch)
         }
         val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -185,8 +380,8 @@ class AimOverlayService : Service() {
             Notification.Builder(this)
         }
         val notif = builder
-            .setContentTitle("Bamboo Color Hold Active")
-            .setContentText("Horizontal color buttons aligned to 65-ring edge")
+            .setContentTitle("Bamboo Auto Color Hold Active")
+            .setContentText("Yellow target locks tower center & taps matching color")
             .setSmallIcon(android.R.drawable.ic_menu_compass)
             .build()
 
@@ -204,6 +399,8 @@ class AimOverlayService : Service() {
         gripParams.x = (anchorX + gripOffsetX).toInt()
         gripParams.y = (anchorY + gripOffsetY).toInt()
         try { wm.updateViewLayout(gripView, gripParams) } catch (_: Exception) {}
+
+        updateYellowTarget(yellowX)
 
         if (::dockParams.isInitialized && ::dockView.isInitialized) {
             dockParams.x = calcDockX(dm.widthPixels)
@@ -232,6 +429,25 @@ class AimOverlayService : Service() {
                 }
                 MotionEvent.ACTION_MOVE -> {
                     updateAnchor(origX + (event.rawX - startRawX), origY + (event.rawY - startRawY))
+                    true
+                }
+                else -> true
+            }
+        }
+    }
+
+    private fun setupYellowDrag() {
+        var startRawX = 0f
+        var origYellowX = 0f
+        yellowView.setOnTouchListener { _, event ->
+            when (event.action) {
+                MotionEvent.ACTION_DOWN -> {
+                    startRawX = event.rawX
+                    origYellowX = yellowX
+                    true
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    updateYellowTarget(origYellowX + (event.rawX - startRawX))
                     true
                 }
                 else -> true
@@ -283,7 +499,6 @@ class AimOverlayService : Service() {
         }
         dock.addView(dragTab)
 
-        // 8 horizontal buttons with 65px pitch (59px width + 6px margins) matching each 65-ring band
         for (i in 0 until 8) {
             val rgb = palette[i]
             val fillCol = Color.rgb(rgb[0], rgb[1], rgb[2])
@@ -307,7 +522,7 @@ class AimOverlayService : Service() {
                     if (isEditMode) {
                         openTimeEditor(i)
                     } else {
-                        triggerColorHold(i)
+                        triggerColorHold(i, fromAuto = false)
                     }
                 }
                 setOnLongClickListener {
@@ -322,7 +537,7 @@ class AimOverlayService : Service() {
         return dock
     }
 
-    private fun triggerColorHold(idx: Int) {
+    private fun triggerColorHold(idx: Int, fromAuto: Boolean) {
         val acc = HoldAccessibilityService.instance
         if (acc == null) {
             Toast.makeText(this, "Pehle Settings > Accessibility > OmniBot ON karo", Toast.LENGTH_LONG).show()
@@ -340,12 +555,13 @@ class AimOverlayService : Service() {
         val tapX = dm.widthPixels * 0.50f
         val tapY = dm.heightPixels * 0.85f
 
-        colorBtns[idx]?.alpha = 0.45f
+        colorBtns[idx]?.alpha = 0.35f
         val started = acc.performHold(tapX, tapY, ms) {
-            uiHandler.post {
+            val cooldown = if (fromAuto) 1450L else 0L
+            uiHandler.postDelayed({
                 isHolding = false
                 colorBtns[idx]?.alpha = 1.0f
-            }
+            }, cooldown)
         }
         if (!started) {
             isHolding = false
@@ -598,30 +814,34 @@ class AimOverlayService : Service() {
         val row = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setBackgroundColor(Color.argb(215, 15, 23, 42))
-            setPadding(10, 8, 10, 8)
+            setBackgroundColor(Color.argb(220, 15, 23, 42))
+            setPadding(8, 8, 8, 8)
         }
 
         fun makeBtn(label: String, bg: Int, fg: Int = Color.WHITE): Button {
             return Button(this).apply {
                 text = label
-                textSize = 10f
+                textSize = 9.5f
+                setTypeface(null, Typeface.BOLD)
                 setBackgroundColor(bg)
                 setTextColor(fg)
                 minWidth = 0; minimumWidth = 0
                 minHeight = 0; minimumHeight = 0
-                setPadding(13, 10, 13, 10)
+                setPadding(11, 10, 11, 10)
                 layoutParams = LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.WRAP_CONTENT,
                     LinearLayout.LayoutParams.WRAP_CONTENT
-                ).apply { setMargins(3, 0, 3, 0) }
+                ).apply { setMargins(2, 0, 2, 0) }
             }
         }
+
+        autoBtn = makeBtn("🤖 AUTO: OFF", Color.parseColor("#334155"), Color.WHITE)
+        autoBtn.setOnClickListener { setAutoMode(!isAutoMode) }
 
         xyBtn = makeBtn("📍 ${anchorX.toInt()},${anchorY.toInt()}", Color.parseColor("#1E293B"), Color.parseColor("#38BDF8"))
         xyBtn.setOnClickListener { openXYCoordinatesEditor() }
 
-        val lockBtn = makeBtn("🔓 LOCK", Color.parseColor("#00C853"), Color.BLACK)
+        val lockBtn = makeBtn("🔓", Color.parseColor("#00C853"), Color.BLACK)
         lockBtn.setOnClickListener {
             isLocked = !isLocked
             if (isLocked) {
@@ -629,33 +849,33 @@ class AimOverlayService : Service() {
                 lockBtn.setBackgroundColor(Color.parseColor("#F59E0B"))
                 gripView.visibility = View.GONE
             } else {
-                lockBtn.text = "🔓 LOCK"
+                lockBtn.text = "🔓"
                 lockBtn.setBackgroundColor(Color.parseColor("#00C853"))
                 gripView.visibility = View.VISIBLE
             }
         }
 
-        val ringBtn = makeBtn("RING ${bandStep.toInt()}", Color.parseColor("#0284C7"))
+        val ringBtn = makeBtn("R${bandStep.toInt()}", Color.parseColor("#0284C7"))
         ringBtn.setOnClickListener {
             bandStep = when (bandStep.toInt()) {
                 65 -> 50f
                 50 -> 38f
                 else -> 65f
             }
-            ringBtn.text = "RING ${bandStep.toInt()}"
+            ringBtn.text = "R${bandStep.toInt()}"
             getSharedPreferences("bamboo_laser_prefs", Context.MODE_PRIVATE)
                 .edit().putFloat("step_v2", bandStep).apply()
             updateAnchor(anchorX, anchorY)
         }
 
-        val editBtn = makeBtn("EDIT MS", Color.parseColor("#7C3AED"))
+        val editBtn = makeBtn("MS", Color.parseColor("#7C3AED"))
         editBtn.setOnClickListener {
             isEditMode = !isEditMode
             if (isEditMode) {
-                editBtn.text = "DONE MS"
+                editBtn.text = "OK"
                 editBtn.setBackgroundColor(Color.parseColor("#EC4899"))
             } else {
-                editBtn.text = "EDIT MS"
+                editBtn.text = "MS"
                 editBtn.setBackgroundColor(Color.parseColor("#7C3AED"))
             }
         }
@@ -669,6 +889,7 @@ class AimOverlayService : Service() {
         val closeBtn = makeBtn("✕", Color.parseColor("#DC2626"))
         closeBtn.setOnClickListener { stopSelf() }
 
+        row.addView(autoBtn)
         row.addView(lockBtn)
         row.addView(xyBtn)
         row.addView(ringBtn)
@@ -679,9 +900,11 @@ class AimOverlayService : Service() {
     }
 
     override fun onDestroy() {
+        isAutoMode = false
+        uiHandler.removeCallbacks(autoScanRunnable)
         super.onDestroy()
         closeTimeEditor()
-        listOf(laserView, gripView, barView, dockView).forEach {
+        listOf(laserView, gripView, yellowView, barView, dockView).forEach {
             try { wm.removeView(it) } catch (_: Exception) {}
         }
     }
@@ -698,7 +921,7 @@ class AimOverlayService : Service() {
         }
         private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.BLACK
-            textSize = 40f
+            textSize = 38f
             textAlign = Paint.Align.CENTER
         }
 
@@ -706,7 +929,35 @@ class AimOverlayService : Service() {
             val cx = width / 2f; val cy = height / 2f; val r = (width / 2f) - 6f
             canvas.drawCircle(cx, cy, r, bgPaint)
             canvas.drawCircle(cx, cy, r, ringPaint)
-            canvas.drawText("✥", cx, cy + 14f, textPaint)
+            canvas.drawText("✥", cx, cy + 13f, textPaint)
+        }
+    }
+
+    // Yellow Button = Center of the Tower (🎍)
+    inner class YellowTargetView(ctx: Context) : View(ctx) {
+        private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#FFD600")
+            style = Paint.Style.FILL
+        }
+        private val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.BLACK
+            style = Paint.Style.STROKE
+            strokeWidth = 4f
+        }
+        private val labelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.BLACK
+            textSize = 22f
+            typeface = Typeface.DEFAULT_BOLD
+            textAlign = Paint.Align.CENTER
+        }
+
+        override fun onDraw(canvas: Canvas) {
+            val cx = width / 2f
+            val cy = height / 2f
+            val r = (width / 2f) - 6f
+            canvas.drawCircle(cx, cy, r, fillPaint)
+            canvas.drawCircle(cx, cy, r, borderPaint)
+            canvas.drawText("🎍", cx, cy + 8f, labelPaint)
         }
     }
 
@@ -733,17 +984,26 @@ class AimOverlayService : Service() {
             strokeWidth = 3f
             style = Paint.Style.STROKE
         }
+        private val yellowGuidePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#FFD600")
+            strokeWidth = 3f
+            style = Paint.Style.STROKE
+            pathEffect = DashPathEffect(floatArrayOf(10f, 8f), 0f)
+        }
 
         override fun onDraw(canvas: Canvas) {
             val maxR = minOf(width - anchorX, anchorY - 40f).coerceAtLeast(80f)
+            val matchedIdx = getBandIndexForX(yellowX)
             var r1 = 0f
             var idx = 0
             while (r1 < maxR) {
                 val r2 = (r1 + bandStep).coerceAtMost(maxR)
                 val rgb = palette[idx % palette.size]
+                val isActiveBand = (idx == matchedIdx)
 
-                fillPaint.color = Color.argb(56, rgb[0], rgb[1], rgb[2])
-                arcPaint.color = Color.argb(215, rgb[0], rgb[1], rgb[2])
+                fillPaint.color = Color.argb(if (isActiveBand) 95 else 52, rgb[0], rgb[1], rgb[2])
+                arcPaint.color = Color.argb(if (isActiveBand) 255 else 210, rgb[0], rgb[1], rgb[2])
+                arcPaint.strokeWidth = if (isActiveBand) 6.5f else 3.5f
                 dotPaint.color = Color.argb(245, rgb[0], rgb[1], rgb[2])
 
                 outerOval.set(anchorX - r2, anchorY - r2, anchorX + r2, anchorY + r2)
@@ -771,6 +1031,10 @@ class AimOverlayService : Service() {
 
             canvas.drawLine(anchorX, anchorY, anchorX, (anchorY - maxR - 30f).coerceAtLeast(10f), axisPaint)
             canvas.drawLine(0f, anchorY, width.toFloat(), anchorY, axisPaint)
+
+            // Vertical dashed guide through Yellow Tower-Center Marker down into the tower
+            canvas.drawLine(yellowX, anchorY - 45f, yellowX, anchorY + 120f, yellowGuidePaint)
+
             canvas.drawCircle(anchorX, anchorY, 16f, originPaint)
             canvas.drawLine(anchorX - 24f, anchorY, anchorX + 24f, anchorY, originPaint)
             canvas.drawLine(anchorX, anchorY - 24f, anchorX, anchorY + 24f, originPaint)
