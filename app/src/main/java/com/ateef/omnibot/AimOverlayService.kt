@@ -49,11 +49,11 @@ class AimOverlayService : Service() {
     private var isLocked = false
     private var isEditMode = false
     private var isHolding = false
-    private var bandStep = 50f
+    private var bandStep = 65f
 
-    private val gripOffsetX = -110
+    private val gripOffsetX = -135
     private val gripOffsetY = 55
-    private val gripSize = 110
+    private val gripSize = 100
     private val uiHandler = Handler(Looper.getMainLooper())
 
     private val colorNames = arrayOf(
@@ -84,7 +84,7 @@ class AimOverlayService : Service() {
         val prefs = getSharedPreferences("bamboo_laser_prefs", Context.MODE_PRIVATE)
         anchorX = prefs.getFloat("ax", dm.widthPixels * 0.26f)
         anchorY = prefs.getFloat("ay", dm.heightPixels * 0.63f)
-        bandStep = prefs.getFloat("step", 50f)
+        bandStep = prefs.getFloat("step_v2", 65f)
 
         for (i in 0 until 8) {
             holdTimes[i] = prefs.getLong("hold_$i", defaultHoldMs[i])
@@ -97,7 +97,7 @@ class AimOverlayService : Service() {
             WindowManager.LayoutParams.TYPE_PHONE
         }
 
-        // 1. Same exact size 1/4-circle rainbow bands
+        // 1. Pass-through 1/4-circle rainbow bands (65 ring default)
         laserView = QuarterCircleCanvasView(this)
         val laserParams = WindowManager.LayoutParams(
             WindowManager.LayoutParams.MATCH_PARENT,
@@ -144,22 +144,32 @@ class AimOverlayService : Service() {
         }
         wm.addView(barView, barParams)
 
-        // 4. Bottom-side vertical 8-color button dock (fixed to each ring's exact color)
+        // 4. Horizontal 8-color button row aligned right at the bottom edge of the 65-ring 1/4 circle
         dockView = buildColorDock()
-        val defaultBottomY = (dm.heightPixels - 600).coerceAtLeast(140)
         dockParams = WindowManager.LayoutParams(
             WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.WRAP_CONTENT,
             overlayType,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.START
-            x = prefs.getInt("dock_x_bottom", 22)
-            y = prefs.getInt("dock_y_bottom", defaultBottomY)
+            x = calcDockX(dm.widthPixels)
+            y = calcDockY(dm.heightPixels)
         }
         wm.addView(dockView, dockParams)
+    }
+
+    private fun calcDockX(screenW: Int): Int {
+        val desired = (anchorX - 36f).toInt()
+        return desired.coerceIn(6, (screenW - 566).coerceAtLeast(6))
+    }
+
+    private fun calcDockY(screenH: Int): Int {
+        val desired = (anchorY + 22f).toInt()
+        return desired.coerceIn(120, (screenH - 90).coerceAtLeast(120))
     }
 
     private fun startAsForeground() {
@@ -176,7 +186,7 @@ class AimOverlayService : Service() {
         }
         val notif = builder
             .setContentTitle("Bamboo Color Hold Active")
-            .setContentText("Tap color button to hold for its saved ms")
+            .setContentText("Horizontal color buttons aligned to 65-ring edge")
             .setSmallIcon(android.R.drawable.ic_menu_compass)
             .build()
 
@@ -190,10 +200,17 @@ class AimOverlayService : Service() {
     private fun updateAnchor(newX: Float, newY: Float) {
         val dm = resources.displayMetrics
         anchorX = newX.coerceIn(20f, dm.widthPixels - 20f)
-        anchorY = newY.coerceIn(120f, dm.heightPixels - 40f)
+        anchorY = newY.coerceIn(120f, dm.heightPixels - 110f)
         gripParams.x = (anchorX + gripOffsetX).toInt()
         gripParams.y = (anchorY + gripOffsetY).toInt()
         try { wm.updateViewLayout(gripView, gripParams) } catch (_: Exception) {}
+
+        if (::dockParams.isInitialized && ::dockView.isInitialized) {
+            dockParams.x = calcDockX(dm.widthPixels)
+            dockParams.y = calcDockY(dm.heightPixels)
+            try { wm.updateViewLayout(dockView, dockParams) } catch (_: Exception) {}
+        }
+
         laserView.invalidate()
         if (::xyBtn.isInitialized) {
             xyBtn.text = "📍 ${anchorX.toInt()},${anchorY.toInt()}"
@@ -228,14 +245,14 @@ class AimOverlayService : Service() {
 
     private fun buildColorDock(): LinearLayout {
         val dock = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER_HORIZONTAL
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
             background = GradientDrawable().apply {
-                setColor(Color.argb(205, 13, 17, 23))
-                cornerRadius = 40f
-                setStroke(2, Color.argb(120, 255, 255, 255))
+                setColor(Color.argb(210, 13, 17, 23))
+                cornerRadius = 38f
+                setStroke(2, Color.argb(130, 255, 255, 255))
             }
-            setPadding(8, 6, 8, 8)
+            setPadding(6, 6, 6, 6)
         }
 
         val dragTab = TextView(this).apply {
@@ -244,7 +261,7 @@ class AimOverlayService : Service() {
             setTypeface(null, Typeface.BOLD)
             setTextColor(Color.LTGRAY)
             gravity = Gravity.CENTER
-            setPadding(14, 0, 14, 4)
+            layoutParams = LinearLayout.LayoutParams(30, 56)
         }
         var dStartRawX = 0f; var dStartRawY = 0f
         var dOrigX = 0; var dOrigY = 0
@@ -261,17 +278,12 @@ class AimOverlayService : Service() {
                     try { wm.updateViewLayout(dockView, dockParams) } catch (_: Exception) {}
                     true
                 }
-                MotionEvent.ACTION_UP -> {
-                    getSharedPreferences("bamboo_laser_prefs", Context.MODE_PRIVATE)
-                        .edit().putInt("dock_x_bottom", dockParams.x).putInt("dock_y_bottom", dockParams.y).apply()
-                    true
-                }
                 else -> true
             }
         }
         dock.addView(dragTab)
 
-        // Fixed to each ring's exact color (Ring #1 Cyan -> Ring #8 Sky Blue)
+        // 8 horizontal buttons with 65px pitch (59px width + 6px margins) matching each 65-ring band
         for (i in 0 until 8) {
             val rgb = palette[i]
             val fillCol = Color.rgb(rgb[0], rgb[1], rgb[2])
@@ -288,8 +300,8 @@ class AimOverlayService : Service() {
                 minWidth = 0; minimumWidth = 0
                 minHeight = 0; minimumHeight = 0
                 setPadding(0, 0, 0, 0)
-                layoutParams = LinearLayout.LayoutParams(62, 62).apply {
-                    setMargins(2, 3, 2, 3)
+                layoutParams = LinearLayout.LayoutParams(59, 59).apply {
+                    setMargins(3, 0, 3, 0)
                 }
                 setOnClickListener {
                     if (isEditMode) {
@@ -326,7 +338,7 @@ class AimOverlayService : Service() {
         val ms = holdTimes[idx]
         val dm = resources.displayMetrics
         val tapX = dm.widthPixels * 0.50f
-        val tapY = dm.heightPixels * 0.82f
+        val tapY = dm.heightPixels * 0.85f
 
         colorBtns[idx]?.alpha = 0.45f
         val started = acc.performHold(tapX, tapY, ms) {
@@ -626,14 +638,14 @@ class AimOverlayService : Service() {
         val ringBtn = makeBtn("RING ${bandStep.toInt()}", Color.parseColor("#0284C7"))
         ringBtn.setOnClickListener {
             bandStep = when (bandStep.toInt()) {
-                38 -> 50f
-                50 -> 65f
-                else -> 38f
+                65 -> 50f
+                50 -> 38f
+                else -> 65f
             }
             ringBtn.text = "RING ${bandStep.toInt()}"
             getSharedPreferences("bamboo_laser_prefs", Context.MODE_PRIVATE)
-                .edit().putFloat("step", bandStep).apply()
-            laserView.invalidate()
+                .edit().putFloat("step_v2", bandStep).apply()
+            updateAnchor(anchorX, anchorY)
         }
 
         val editBtn = makeBtn("EDIT MS", Color.parseColor("#7C3AED"))
@@ -686,7 +698,7 @@ class AimOverlayService : Service() {
         }
         private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.BLACK
-            textSize = 44f
+            textSize = 40f
             textAlign = Paint.Align.CENTER
         }
 
@@ -694,7 +706,7 @@ class AimOverlayService : Service() {
             val cx = width / 2f; val cy = height / 2f; val r = (width / 2f) - 6f
             canvas.drawCircle(cx, cy, r, bgPaint)
             canvas.drawCircle(cx, cy, r, ringPaint)
-            canvas.drawText("✥", cx, cy + 15f, textPaint)
+            canvas.drawText("✥", cx, cy + 14f, textPaint)
         }
     }
 
